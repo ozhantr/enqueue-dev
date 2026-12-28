@@ -100,7 +100,7 @@ class RedisConsumer implements Consumer
             $message->setRedelivered(true);
 
             if ($message->getTimeToLive()) {
-                $message->setHeader('expires_at', time() + $message->getTimeToLive());
+                $message->setHeader('expires_at', microtime(true) + $message->getTimeToLive() / 1000);
             }
 
             $payload = $this->getContext()->getSerializer()->toString($message);
