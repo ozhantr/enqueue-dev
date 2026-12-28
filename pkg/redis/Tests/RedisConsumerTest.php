@@ -115,6 +115,52 @@ class RedisConsumerTest extends \PHPUnit\Framework\TestCase
         $consumer->reject($message, true);
     }
 
+    public function testShouldUseMillisecondsForTimeToLiveOnRequeue()
+    {
+        $serializer = new JsonSerializer();
+        $message = new RedisMessage();
+        $message->setTimeToLive(250);
+        $message->setReservedKey($serializer->toString($message));
+
+        $redis = $this->createRedisMock();
+        $context = $this->createContextMock();
+        $context->method('getRedis')->willReturn($redis);
+        $context->method('getSerializer')->willReturn($serializer);
+        $consumer = new RedisConsumer($context, new RedisDestination('aQueue'));
+
+        $before = microtime(true);
+        $redis
+            ->expects($this->once())
+            ->method('lpush')
+            ->willReturnCallback(function (string $key, string $value) use ($serializer, $before) {
+                $expiresAt = $serializer->toMessage($value)->getHeader('expires_at');
+                $this->assertGreaterThanOrEqual($before + 0.25, $expiresAt);
+                $this->assertLessThanOrEqual(microtime(true) + 0.25, $expiresAt);
+
+                return 1;
+            })
+        ;
+
+        $consumer->reject($message, true);
+    }
+
+    public function testShouldDiscardMessageAtExpirationOnFirstDelivery()
+    {
+        $serializer = new JsonSerializer();
+        $message = new RedisMessage();
+        $message->setHeader('expires_at', time());
+
+        $redis = $this->createRedisMock();
+        $redis->method('rpop')->willReturn(new RedisResult('aQueue', $serializer->toString($message)));
+        $redis->expects($this->never())->method('zadd');
+        $context = $this->createContextMock();
+        $context->method('getRedis')->willReturn($redis);
+        $context->method('getSerializer')->willReturn($serializer);
+        $consumer = new RedisConsumer($context, new RedisDestination('aQueue'));
+
+        $this->assertNull($consumer->receiveNoWait());
+    }
+
     public function testShouldCallRedisBRPopAndReturnNullIfNothingInQueueOnReceive()
     {
         $destination = new RedisDestination('aQueue');
