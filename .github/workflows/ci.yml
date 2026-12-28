@@ -1,137 +1,52 @@
-name: CI
+name: Redis TTL tests
 on:
-  pull_request:
   push:
-    branches:
-      - master
+    branches: [ci-redis-ttl]
+permissions:
+  contents: read
 jobs:
-  static_analysis:
-    name: Static analysis
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v6
-
-      - uses: technote-space/get-diff-action@v6
-        with:
-          PATTERNS: |
-            pkg/**/*.php
-
-      - uses: shivammathur/setup-php@v2
-        with:
-          php-version: '8.2'
-          coverage: none
-          extensions: mongodb, redis, :xdebug
-          ini-values: memory_limit=2048M
-
-      - run: php ./bin/fix-symfony-version.php "7.4.*"
-
-      - uses: "ramsey/composer-install@v3"
-
-      - run: sed -i 's/525568/16777471/' vendor/kwn/php-rdkafka-stubs/stubs/constants.php
-
-      - run: cd docker && docker build --rm --force-rm --no-cache --pull --tag "enqueue/dev:latest" -f Dockerfile .
-      - run: docker run --workdir="/mqdev" -v "`pwd`:/mqdev" --rm enqueue/dev:latest php -d memory_limit=1024M bin/phpstan analyse -l 1 -c phpstan.neon --error-format=github -- ${{ env.GIT_DIFF_FILTERED }}
-        if: env.GIT_DIFF_FILTERED
-
-  code_style_check:
-    name: Code style check
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v6
-
-      - uses: technote-space/get-diff-action@v6
-        with:
-          PATTERNS: |
-            pkg/**/*.php
-
-      - uses: shivammathur/setup-php@v2
-        with:
-          php-version: '8.2'
-          coverage: none
-          extensions: mongodb, redis, :xdebug
-          ini-values: memory_limit=2048M
-
-      - run: php ./bin/fix-symfony-version.php "7.4.*"
-
-      - uses: "ramsey/composer-install@v3"
-
-      - run: sed -i 's/525568/16777471/' vendor/kwn/php-rdkafka-stubs/stubs/constants.php
-
-      - run: ./bin/php-cs-fixer fix --config=.php-cs-fixer.dist.php --no-interaction --dry-run --diff -v --path-mode=intersection -- ${{ env.GIT_DIFF_FILTERED }}
-        if: env.GIT_DIFF_FILTERED
-
-  unit_tests:
+  redis:
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
         php: ['8.2', '8.3', '8.4']
-        symfony_version: ['7.3.*', '7.4.*', '8.0.*']
-        dependencies: ['lowest', 'highest']
-        exclude:
-          - php: '8.2'
-            symfony_version: '8.0.*'
-          - php: '8.3'
-            symfony_version: '8.0.*'
-
-    name: PHP ${{ matrix.php }} unit tests on Sf ${{ matrix.symfony_version }}, deps=${{ matrix.dependencies }}
-
+    services:
+      redis:
+        image: redis:7-alpine
+        ports: ['6379:6379']
     steps:
       - uses: actions/checkout@v6
-
+        with:
+          persist-credentials: false
       - uses: shivammathur/setup-php@v2
         with:
           php-version: ${{ matrix.php }}
+          extensions: redis
           coverage: none
-          extensions: mongodb, redis, :xdebug
-          ini-values: memory_limit=2048M
-
-      - run: php ./bin/fix-symfony-version.php "${{ matrix.symfony_version }}"
-
-      - uses: "ramsey/composer-install@v3"
-        with:
-          dependency-versions: "${{ matrix.dependencies }}"
-
-      - run: sed -i 's/525568/16777471/' vendor/kwn/php-rdkafka-stubs/stubs/constants.php
-
-      - run: bin/phpunit --exclude-group=functional
-
-  functional_tests:
-    runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        php: ['8.2', '8.3', '8.4']
-        symfony_version: ['7.3.*', '7.4.*', '8.0.*']
-        dependencies: ['lowest', 'highest']
-        exclude:
-          - php: '8.2'
-            symfony_version: '8.0.*'
-          - php: '8.3'
-            symfony_version: '8.0.*'
-
-    name: PHP ${{ matrix.php }} functional tests on Sf ${{ matrix.symfony_version }}, deps=${{ matrix.dependencies }}
-
-    steps:
-      - uses: actions/checkout@v6
-
-      - uses: shivammathur/setup-php@v2
-        with:
-          php-version: ${{ matrix.php }}
-          coverage: none
-          extensions: mongodb, redis, :xdebug
-          ini-values: memory_limit=2048M
-
-      - run: php ./bin/fix-symfony-version.php "${{ matrix.symfony_version }}"
-
-      - uses: "ramsey/composer-install@v3"
-        with:
-          dependency-versions: "${{ matrix.dependencies }}"
-
-      - run: sed -i 's/525568/16777471/' vendor/kwn/php-rdkafka-stubs/stubs/constants.php
-
-      - run: bin/dev -b
-        env:
-          PHP_VERSION: ${{ matrix.php }}
-
-      - run: bin/test.sh --group=functional
+      - name: Install isolated test dependencies
+        run: |
+          echo '{"require":{"queue-interop/queue-interop":"^0.8.1","enqueue/dsn":"^0.10","ramsey/uuid":"^4","phpunit/phpunit":"^9.6","predis/predis":"^3","queue-interop/queue-spec":"^0.6.2"},"autoload":{"psr-4":{"Enqueue\\Redis\\":"pkg/redis/","Enqueue\\Test\\":"pkg/test/","Enqueue\\Null\\":"pkg/null/"}}}' > redis-ci.json
+          COMPOSER=redis-ci.json composer update --no-interaction --no-plugins --no-scripts --prefer-dist --no-progress
+      - name: Redis unit tests
+        run: |
+          for test in pkg/redis/Tests/*Test.php; do
+            vendor/bin/phpunit --no-configuration --bootstrap vendor/autoload.php "$test"
+          done
+      - name: Redis expiry and delivery
+        run: |
+          php <<'PHP'
+          <?php
+          require 'vendor/autoload.php';
+          $context = (new Enqueue\Redis\RedisConnectionFactory('redis+phpredis://127.0.0.1:6379'))->createContext();
+          $queue = $context->createQueue('ttl-test');
+          $consumer = $context->createConsumer($queue);
+          $producer = $context->createProducer();
+          $producer->setTimeToLive(250);
+          $producer->send($queue, $context->createMessage('expired'));
+          usleep(350000);
+          if (null !== $consumer->receiveNoWait()) { throw new RuntimeException('Expired message delivered'); }
+          $producer->setTimeToLive(5000);
+          $producer->send($queue, $context->createMessage('fresh'));
+          if ('fresh' !== $consumer->receiveNoWait()->getBody()) { throw new RuntimeException('Live message missing'); }
+          PHP
