@@ -65,7 +65,7 @@ trait RedisConsumerHelperTrait
         $now = time();
 
         if (0 === $message->getAttempts() && $expiresAt = $message->getHeader('expires_at')) {
-            if ($now > $expiresAt) {
+            if (microtime(true) >= $expiresAt) {
                 return null;
             }
         }

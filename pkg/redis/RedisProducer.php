@@ -55,7 +55,7 @@ class RedisProducer implements Producer
         }
 
         if ($message->getTimeToLive()) {
-            $message->setHeader('expires_at', time() + $message->getTimeToLive());
+            $message->setHeader('expires_at', microtime(true) + $message->getTimeToLive() / 1000);
         }
 
         $payload = $this->context->getSerializer()->toString($message);
