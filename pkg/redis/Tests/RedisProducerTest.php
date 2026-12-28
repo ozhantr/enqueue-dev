@@ -43,6 +43,22 @@ class RedisProducerTest extends TestCase
         $producer->send(new RedisDestination('aQueue'), new NullMessage());
     }
 
+    public function testShouldUseMillisecondsForTimeToLiveOnSend()
+    {
+        $context = $this->createContextMock();
+        $context->method('getRedis')->willReturn($this->createRedisMock());
+        $context->method('getSerializer')->willReturn(new JsonSerializer());
+        $producer = new RedisProducer($context);
+        $producer->setTimeToLive(1500);
+        $message = new RedisMessage();
+
+        $before = microtime(true);
+        $producer->send(new RedisDestination('aQueue'), $message);
+
+        $this->assertGreaterThanOrEqual($before + 1.5, $message->getHeader('expires_at'));
+        $this->assertLessThanOrEqual(microtime(true) + 1.5, $message->getHeader('expires_at'));
+    }
+
     public function testShouldCallLPushOnSend()
     {
         $destination = new RedisDestination('aDestination');
